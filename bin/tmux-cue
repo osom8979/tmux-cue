@@ -1,0 +1,144 @@
+#!/bin/sh
+#
+# tmux-cue 실행기
+#
+#   tmux-cue [옵션] [FILE.md]   tmux 안: 현재 팬 왼쪽에 컨트롤러 팬을 엽니다.
+#                               tmux 밖: 새 세션을 만들어 같은 배치로 엽니다.
+#   tmux-cue --here [옵션] [FILE.md]
+#                               지금 터미널에서 컨트롤러를 바로 실행합니다.
+#                               (명령은 같은 창의 오른쪽 팬이나 --target 으로 갑니다)
+#   tmux-cue --dump FILE.md     해석 결과만 출력합니다.
+#
+# 옵션은 컨트롤러(scripts/cue.sh)로 그대로 넘어갑니다. --help 참고.
+
+# 심볼릭 링크를 따라가 플러그인 위치를 찾습니다.
+src=$0
+while [ -h "$src" ]; do
+	dir=$(cd -P "$(dirname "$src")" && pwd)
+	src=$(readlink "$src")
+	case $src in /*) ;; *) src=$dir/$src ;; esac
+done
+CUE_ROOT=$(cd -P "$(dirname "$src")/.." && pwd)
+CUE=$CUE_ROOT/scripts/cue.sh
+
+die() {
+	printf 'tmux-cue: %s\n' "$*" >&2
+	exit 1
+}
+
+# 키 바인딩(run-shell)에서는 표준 오류가 보이지 않으므로 상태 줄에 띄웁니다.
+notify() {
+	tmux display-message "tmux-cue: $*" 2>/dev/null </dev/null || printf 'tmux-cue: %s\n' "$*" >&2
+}
+
+opt() {
+	op_v=$(tmux show-option -gqv "$1" 2>/dev/null </dev/null)
+	if [ -n "$op_v" ]; then printf '%s\n' "$op_v"; else printf '%s\n' "$2"; fi
+}
+
+# tmux 버전이 $1.$2 이상인지
+tmux_at_least() {
+	ta_v=$(tmux -V 2>/dev/null)
+	ta_v=${ta_v#tmux }
+	ta_v=${ta_v#next-}
+	case $ta_v in [0-9]*) ;; *) return 0 ;; esac
+	ta_maj=${ta_v%%.*}
+	ta_min=${ta_v#*.}
+	ta_min=${ta_min%%[!0-9]*}
+	case $ta_maj in '' | *[!0-9]*) return 0 ;; *) ;; esac
+	[ -n "$ta_min" ] || ta_min=0
+	[ "$ta_maj" -gt "$1" ] && return 0
+	[ "$ta_maj" -eq "$1" ] && [ "$ta_min" -ge "$2" ]
+}
+
+# 인자를 sh 한 줄로 안전하게 묶습니다 (tmux 3.0 미만용).
+quote_args() {
+	qa_out=""
+	for qa_a in "$@"; do
+		qa_e=$(printf '%s\n' "$qa_a" | sed "s/'/'\\\\''/g")
+		qa_out="$qa_out '$qa_e'"
+	done
+	printf '%s' "$qa_out"
+}
+
+# $1 대상 팬, $2 작업 디렉터리, 나머지는 컨트롤러 인자
+split_controller() {
+	sc_target=$1
+	sc_cwd=$2
+	shift 2
+	sc_sh=$(opt @cue-shell /bin/sh)
+	sc_width=$(opt @cue-width 40%)
+	sc_b=-b
+	sc_pos=$(opt @cue-position left)
+	[ "$sc_pos" = right ] && sc_b=""
+	if tmux_at_least 3 1; then
+		sc_flag=-l
+		sc_size=$sc_width
+	else
+		case $sc_width in
+		*%) sc_flag=-p; sc_size=${sc_width%\%} ;;
+		*) sc_flag=-l; sc_size=$sc_width ;;
+		esac
+	fi
+	if tmux_at_least 3 0; then
+		# 인자가 여러 개면 tmux 가 셸을 거치지 않고 바로 실행합니다.
+		tmux split-window -h ${sc_b:+"$sc_b"} "$sc_flag" "$sc_size" -t "$sc_target" -c "$sc_cwd" \
+			"$sc_sh" "$CUE" --wait-on-error --target "$sc_target" "$@" </dev/null
+	else
+		sc_cmd=$(quote_args "$sc_sh" "$CUE" --wait-on-error --target "$sc_target" "$@")
+		tmux split-window -h ${sc_b:+"$sc_b"} "$sc_flag" "$sc_size" -t "$sc_target" -c "$sc_cwd" \
+			"$sc_cmd" </dev/null
+	fi
+}
+
+case ${1:-} in
+--key)
+	# prefix + 키 바인딩에서 호출: $2 는 키를 누른 팬
+	[ $# -ge 2 ] || die "--key 에는 팬 번호가 필요합니다"
+	k_pane=$2
+	k_cwd=$(tmux display-message -p -t "$k_pane" '#{pane_current_path}' </dev/null)
+	k_file=$(opt @cue-file "")
+	if [ -n "$k_file" ]; then
+		split_controller "$k_pane" "$k_cwd" -- "$k_file" || notify "컨트롤러 팬을 열지 못했습니다"
+	else
+		split_controller "$k_pane" "$k_cwd" || notify "컨트롤러 팬을 열지 못했습니다"
+	fi
+	exit 0
+	;;
+--here)
+	shift
+	exec /bin/sh "$CUE" "$@"
+	;;
+*) ;;
+esac
+
+for a in "$@"; do
+	case $a in
+	--dump | -h | --help | -V | --version) exec /bin/sh "$CUE" "$@" ;;
+	*) ;;
+	esac
+done
+
+command -v tmux >/dev/null 2>&1 || die "tmux 가 필요합니다"
+
+if [ -n "${TMUX:-}" ]; then
+	[ -n "${TMUX_PANE:-}" ] || die "현재 팬을 알 수 없습니다 (TMUX_PANE 이 비었습니다)"
+	split_controller "$TMUX_PANE" "$PWD" "$@" || exit 1
+	exit 0
+fi
+
+# tmux 밖: 새 세션을 만들고 붙습니다.
+sess=tmux-cue
+n=1
+while tmux has-session -t "=$sess" 2>/dev/null; do
+	n=$((n + 1))
+	sess=tmux-cue-$n
+done
+size=$(stty size 2>/dev/null)
+case $size in
+*[0-9]' '[0-9]*) tmux new-session -d -s "$sess" -c "$PWD" -x "${size#* }" -y "${size% *}" || exit 1 ;;
+*) tmux new-session -d -s "$sess" -c "$PWD" || exit 1 ;;
+esac
+pane=$(tmux display-message -p -t "=$sess:" '#{pane_id}')
+split_controller "$pane" "$PWD" "$@" || exit 1
+exec tmux attach-session -t "=$sess"
