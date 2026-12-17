@@ -8,6 +8,8 @@
 #                               지금 터미널에서 컨트롤러를 바로 실행합니다.
 #                               (명령은 같은 창의 오른쪽 팬이나 --target 으로 갑니다)
 #   tmux-cue --dump FILE.md     해석 결과만 출력합니다.
+#   tmux-cue --active [FILE.md] 활성 팬 옆에 엽니다. run-shell 이나 메뉴에서 부를 때 씁니다.
+#   tmux-cue --stop             지금 세션의 컨트롤러 팬을 모두 닫습니다.
 #
 # 옵션은 컨트롤러(scripts/cue.sh)로 그대로 넘어갑니다. --help 참고.
 
@@ -91,18 +93,60 @@ split_controller() {
 	fi
 }
 
+is_controller() { # 팬 → 그 팬이 tmux-cue 컨트롤러이면 참
+	ic_cmd=$(tmux display-message -p -t "$1" '#{pane_start_command}' 2>/dev/null </dev/null)
+	case $ic_cmd in *scripts/cue.sh*) return 0 ;; *) return 1 ;; esac
+}
+
+# $1 팬 옆에 컨트롤러를 엽니다. 나머지 인자는 컨트롤러로 넘기고, 없으면 @cue-file 을 씁니다.
+# 작업 디렉터리는 그 팬의 현재 디렉터리입니다.
+open_beside() {
+	ob_pane=$1
+	shift
+	if is_controller "$ob_pane"; then
+		notify "이 팬은 이미 컨트롤러입니다. 명령을 보낼 팬에서 실행하세요"
+		return 0
+	fi
+	ob_cwd=$(tmux display-message -p -t "$ob_pane" '#{pane_current_path}' </dev/null)
+	if [ $# -eq 0 ]; then
+		ob_file=$(opt @cue-file "")
+		[ -n "$ob_file" ] && set -- -- "$ob_file"
+	fi
+	split_controller "$ob_pane" "$ob_cwd" "$@" || notify "컨트롤러 팬을 열지 못했습니다"
+	return 0
+}
+
+active_pane() {
+	tmux display-message -p '#{pane_id}' </dev/null
+}
+
 case ${1:-} in
 --key)
 	# prefix + 키 바인딩에서 호출: $2 는 키를 누른 팬
 	[ $# -ge 2 ] || die "--key 에는 팬 번호가 필요합니다"
 	k_pane=$2
-	k_cwd=$(tmux display-message -p -t "$k_pane" '#{pane_current_path}' </dev/null)
-	k_file=$(opt @cue-file "")
-	if [ -n "$k_file" ]; then
-		split_controller "$k_pane" "$k_cwd" -- "$k_file" || notify "컨트롤러 팬을 열지 못했습니다"
-	else
-		split_controller "$k_pane" "$k_cwd" || notify "컨트롤러 팬을 열지 못했습니다"
-	fi
+	shift 2
+	open_beside "$k_pane" "$@"
+	exit 0
+	;;
+--active)
+	# run-shell 이나 메뉴(tmux-fzf 등)처럼 팬 밖에서 부를 때: 지금 활성 팬 옆에 엽니다.
+	shift
+	[ -n "${TMUX:-}" ] || die "--active 는 tmux 안에서만 쓸 수 있습니다"
+	a_pane=$(active_pane)
+	[ -n "$a_pane" ] || die "활성 팬을 찾지 못했습니다"
+	open_beside "$a_pane" "$@"
+	exit 0
+	;;
+--stop)
+	# 지금 세션에 열린 컨트롤러 팬을 모두 닫습니다.
+	[ -n "${TMUX:-}" ] || die "--stop 은 tmux 안에서만 쓸 수 있습니다"
+	st_n=0
+	st_list=$(tmux list-panes -s -F '#{pane_id} #{pane_start_command}' </dev/null)
+	for st_id in $(printf '%s\n' "$st_list" | awk 'index($0, "scripts/cue.sh") { print $1 }'); do
+		tmux kill-pane -t "$st_id" </dev/null && st_n=$((st_n + 1))
+	done
+	notify "컨트롤러 ${st_n}개를 닫았습니다"
 	exit 0
 	;;
 --here)
@@ -122,7 +166,16 @@ done
 command -v tmux >/dev/null 2>&1 || die "tmux 가 필요합니다"
 
 if [ -n "${TMUX:-}" ]; then
-	[ -n "${TMUX_PANE:-}" ] || die "현재 팬을 알 수 없습니다 (TMUX_PANE 이 비었습니다)"
+	if [ -z "${TMUX_PANE:-}" ]; then
+		# 팬 안이 아니면(run-shell, 메뉴) 활성 팬 옆에 엽니다.
+		t_pane=$(active_pane)
+		[ -n "$t_pane" ] || die "현재 팬을 알 수 없습니다"
+		open_beside "$t_pane" "$@"
+		exit 0
+	fi
+	if is_controller "$TMUX_PANE"; then
+		die "이 팬은 이미 컨트롤러입니다"
+	fi
 	split_controller "$TMUX_PANE" "$PWD" "$@" || exit 1
 	exit 0
 fi

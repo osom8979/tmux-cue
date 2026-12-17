@@ -269,6 +269,27 @@ else
 	wait_panes e 1
 	T kill-session -t e
 
+	# 메뉴·run-shell 경로: --active, 컨트롤러 팬에서 다시 열기 막기, --stop
+	T set -g @cue-file ""
+	T new-session -d -s g -x 180 -y 45 -c "$WORK/proj" "env PS1='$ ' ENV= sh"
+	TGT=$(T display-message -p -t g: '#{pane_id}')
+	T run-shell -t "$TGT" "sh '$ROOT/bin/tmux-cue' --active"
+	if wait_panes g 2; then ok "--active: 활성 팬 옆에 열림"; else ng "--active: 열리지 않음"; fi
+	CTRL=$(T list-panes -t g -F '#{pane_id}' | grep -v "^$TGT\$")
+	expect_screen "--active: 파일 선택 화면" "$CTRL" "md 파일 선택"
+	T run-shell -t "$CTRL" "sh '$ROOT/bin/tmux-cue' --active"
+	T run-shell -t "$CTRL" "sh '$ROOT/bin/tmux-cue' --key '$CTRL'"
+	sleep 0.5
+	g_n=$(pane_count g)
+	if [ "$g_n" = 2 ]; then ok "컨트롤러 팬에서는 다시 열지 않음"; else ng "컨트롤러 팬에서 또 열림 (팬 $g_n 개)"; fi
+	T run-shell -t "$TGT" "sh '$ROOT/bin/tmux-cue' --stop"
+	if wait_panes g 1; then ok "--stop 으로 컨트롤러가 닫힘"; else ng "--stop"; fi
+	T run-shell -t "$TGT" "sh '$ROOT/bin/tmux-cue' --active '$ROOT/examples/demo.md'"
+	wait_panes g 2
+	CTRL=$(T list-panes -t g -F '#{pane_id}' | grep -v "^$TGT\$")
+	expect_screen "--active FILE: 그 파일로 바로 열림" "$CTRL" "시나리오 선택"
+	T kill-session -t g
+
 	# 없는 파일
 	open_cue f "no-such-file.md"
 	expect_screen "없는 파일: 오류를 띄우고 파일 선택으로" "$CTRL" "파일을 읽을 수 없습니다"

@@ -133,8 +133,27 @@ tmux-cue demo.md                 # tmux 밖: 새 세션을 만들어 같은 배�
 tmux-cue -s 2 demo.md            # 2번 시나리오를 바로 엽니다 (all 이면 전체)
 tmux-cue --here -t %3 demo.md    # 지금 터미널에서 실행하고 %3 팬으로 보냅니다
 tmux-cue --dump demo.md          # 화면 없이 해석 결과만 출력합니다
+tmux-cue --active demo.md        # 활성 팬 옆에 엽니다 (run-shell, 메뉴용)
+tmux-cue --stop                  # 지금 세션의 컨트롤러 팬을 모두 닫습니다
 tmux-cue --help
 ```
+
+컨트롤러 팬에 포커스가 있을 때 다시 열려고 하면 열지 않습니다. 컨트롤러가 자기 자신에게 명령을 보내게 되기 때문입니다.
+
+### 메뉴에서 쓰기 (tmux-fzf 등)
+
+`run-shell` 이나 메뉴에서는 `TMUX_PANE` 이 없으므로 `--active` 를 씁니다. 그러면 활성 팬 옆에 컨트롤러가 열립니다.
+[tmux-fzf](https://github.com/sainnhe/tmux-fzf) 의 `TMUX_FZF_MENU` 는 명령을 `xargs` 로 넘기기 때문에 명령에 따옴표나 `#{…}` 를 쓰면 안 됩니다.
+그래서 아래처럼 인자 없이 쓸 수 있게 해 두었습니다.
+
+```tmux
+set-environment -g TMUX_FZF_MENU \
+'Cue Start (prefix+T)\n~/.tmux/plugins/tmux-cue/bin/tmux-cue --active\n'\
+'Cue Example\n~/.tmux/plugins/tmux-cue/bin/tmux-cue --active ~/.tmux/plugins/tmux-cue/examples/demo.md\n'\
+'Cue Stop\n~/.tmux/plugins/tmux-cue/bin/tmux-cue --stop\n'
+```
+
+tmux-fzf 는 메뉴 이름을 `sed` 패턴으로 찾아서, 이름이 다른 이름의 일부이면 두 명령이 함께 실행됩니다. 이름이 서로 겹치지 않게 지으세요.
 
 ## 요구 사항
 
